@@ -1,6 +1,10 @@
-// An original catalogue: every title, name and plot here is invented.
-// title | year | minutes | certificate | genres | language | director | cast | scene | colours | popularity | plot
-const rows = `
+"""An original catalogue: every title, name and plot here is invented.
+
+title | year | minutes | certificate | genres | language | director | cast | scene | colours | popularity | plot
+"""
+import re
+
+ROWS = """
 The Last Tram to Warangal|2024|128|UA|Drama, Mystery|Telugu|Meera Vasanth|Arjun Teja, Lakshmi Rao|city|#1b2a41,#e4572e,#ffc857|97|A night conductor finds the same passenger asleep on the final tram every evening, always one year younger.
 Salt Meridian|2025|141|UA|Adventure, Drama|Hindi|Rohan Kapse|Ishaan Dutt, Farah Mistry|waves|#0b3c49,#f2a65a,#f7ecd0|95|Two rival salt traders share one boat across the Rann after a flood erases every road home.
 Copper Sky|2023|117|A|Science Fiction, Thriller|English|Dana Okafor|Miles Renner, Ishaan Dutt|orbit|#2d1e2f,#e36414,#f6bd60|94|A satellite repair crew notices that one of the lights below has started answering them.
@@ -41,20 +45,24 @@ Freight|2021|118|A|Action, Thriller|Tamil|Karthik Reddy|Arjun Teja, Dev Anand Pi
 Low Tide Letters|2019|110|U|Romance, Mystery|Malayalam|Kavya Subramanian|Pranav Hegde, Farah Mistry|waves|#05668d,#f0f3bd,#ff7f51|80|Bottles wash ashore with replies to letters she never sent.
 The Banyan Verdict|2024|136|UA|Drama, Thriller|Telugu|Meera Vasanth|Lakshmi Rao, Arjun Teja|forest|#132a13,#ecb365,#f7f4e9|92|A village court has met under the same tree for two centuries. Tonight the tree is the witness.
 Ferrofluid|2025|125|UA|Science Fiction, Action|English|Dana Okafor|Ruby Tran, Theo Lindqvist|desert|#0c0f0a,#41ead4,#ff206e|93|A lab accident gives a city's traffic a single, impatient mind.
-`;
+"""
 
-const slugify = (title) => title.toLowerCase().replace(/'/g, '').replace(/[^a-z0-9]+/g, '-');
-const list = (text) => text.split(',').map((v) => v.trim());
 
-export const catalogue = rows.trim().split('\n').map((row, i) => {
-  const [title, year, runtime, certificate, genres, language, director, cast, scene, colors, popularity, overview] =
-    row.split('|');
-  const ratingCount = 40 + ((i * 37) % 160);
-  return {
-    slug: slugify(title), title, year: +year, runtime: +runtime, certificate, language, director, overview,
-    genres: list(genres), cast: list(cast), popularity: +popularity,
-    art: { scene, colors: list(colors) },
-    ratingCount, ratingSum: Math.round(ratingCount * (3 + ((i * 7) % 18) / 10)),
-    video: `${scene}.mp4`,
-  };
-});
+def split(text: str) -> list[str]:
+    return [part.strip() for part in text.split(",")]
+
+
+def film(i: int, row: str) -> dict:
+    title, year, runtime, certificate, genres, language, director, cast, scene, colors, popularity, overview = row.split("|")
+    ratings = 40 + (i * 37) % 160
+    return {
+        "slug": re.sub(r"[^a-z0-9]+", "-", title.lower().replace("'", "")),
+        "title": title, "year": int(year), "runtime": int(runtime), "certificate": certificate,
+        "genres": split(genres), "language": language, "director": director, "cast": split(cast), "overview": overview,
+        "art": {"scene": scene, "colors": split(colors)}, "popularity": int(popularity),
+        "ratingCount": ratings, "ratingSum": round(ratings * (3 + (i * 7) % 18 / 10)),
+        "video": f"{scene}.mp4",
+    }
+
+
+CATALOGUE = [film(i, row) for i, row in enumerate(ROWS.strip().splitlines())]

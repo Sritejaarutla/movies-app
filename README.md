@@ -13,11 +13,13 @@ A film streaming site: search the catalogue, watch, pick up where you left off, 
 
 ## Built with
 
-React 19, Redux Toolkit (RTK Query), Vite. Node, Express 5, MongoDB with Mongoose. Firebase Authentication. Vitest and Supertest.
+- **Frontend:** React 19, Redux Toolkit (RTK Query), Vite.
+- **Backend:** Python, FastAPI, Pydantic, MongoDB (PyMongo's async driver). Firebase Authentication.
+- **Tests:** pytest and Vitest.
 
 ## How the interesting parts work
 
-**Recommendations** (`server/src/lib/recommend.js`). Every rating, watchlist entry and watched film adds weight to a taste profile over genres, directors and cast. Low ratings subtract. Unseen films are ranked against that profile, and the closest film you liked becomes the reason shown.
+**Recommendations** (`server/app/recommend.py`). Every rating, watchlist entry and watched film adds weight to a taste profile over genres, directors and cast. Low ratings subtract. Unseen films are ranked against that profile, and the closest film you liked becomes the reason shown.
 
 **Ratings** keep a running sum and count on each film. Changing a rating reads the old value and writes the new one in a single atomic step, so the average cannot drift.
 
@@ -27,14 +29,16 @@ React 19, Redux Toolkit (RTK Query), Vite. Node, Express 5, MongoDB with Mongoos
 
 ## Run it
 
-You need Node 22 or newer. Nothing else: the demo starts its own temporary database.
+You need [Node 22+](https://nodejs.org) and [Python 3.11+](https://www.python.org/downloads/). The demo sets up its own Python environment and temporary database.
 
 ```bash
 npm install
 npm run demo
 ```
 
-Open http://localhost:4000 and press **Use the demo account**. The first run downloads MongoDB (about 100 MB). Data is gone when you stop it.
+Open http://localhost:4000 and press **Use the demo account**. The first run takes a few minutes: it installs the Python packages and downloads MongoDB. Data is gone when you stop it.
+
+FastAPI's interactive API page is at http://localhost:4000/api/docs.
 
 To keep data, use Docker (`docker compose up --build`), or your own MongoDB:
 
@@ -63,11 +67,11 @@ The `Dockerfile` builds one container that serves both the API and the site, so 
 | Variable | Value |
 | --- | --- |
 | `MONGODB_URI` | A MongoDB Atlas (or other) connection string |
-| `JWT_SECRET` | `openssl rand -hex 32`. The server will not start without it |
+| `JWT_SECRET` | `python -c "import secrets; print(secrets.token_hex(32))"`. The server will not start without it |
 | `TRUST_PROXY` | `1` behind the host's load balancer |
 | `FIREBASE_*` | Optional, for Google sign-in. Add your domain under Authentication > Settings |
 
-Leave `DEMO_MODE` unset: it creates accounts with public passwords. Run `npm run seed` once to add the catalogue.
+Leave `DEMO_MODE` unset: it creates accounts with public passwords. Run `python -m app.seed` in the container once to add the catalogue.
 
 ## Good to know
 
