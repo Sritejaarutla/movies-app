@@ -1,23 +1,26 @@
-import re
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Query
 from pydantic import BaseModel
+from sqlalchemy import Float, case, cast, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from .auth import Visitor
-from .db import db
+from .db import Db
 from .errors import ApiError
+from .models import Movie, Progress, Rating
 from .recommend import similarity
 
 router = APIRouter(prefix="/movies", tags=["films"])
-CARD = ("slug", "title", "year", "runtime", "certificate", "genres", "overview", "art", "language", "ratingCount")
-AVERAGE = {"$divide": ["$ratingSum", {"$max": ["$ratingCount", 1]}]}
+
+average = case((Movie.rating_count > 0, cast(Movie.rating_sum, Float) / Movie.rating_count), else_=0)
 SORTS = {
-    "popular": {"popularity": -1, "_id": 1},
-    "newest": {"year": -1, "popularity": -1, "_id": 1},
-    "title": {"title": 1, "_id": 1},
-    "rating": {"average": -1, "ratingCount": -1, "_id": 1},
+    "popular": [Movie.popularity.desc()],
+    "newest": [Movie.year.desc(), Movie.popularity.desc()],
+    "title": [Movie.title],
+    "rating": [average.desc(), Movie.rating_count.desc()],
 }
+SEARCHED = (Movie.title, Movie.director, Movie.language, func.array_to_string(Movie.genres, ","), func.array_to_string(Movie.actors, ","))
 
 
 class Filters(BaseModel):
@@ -28,60 +31,56 @@ class Filters(BaseModel):
     limit: Annotated[int, Query(ge=1, le=48)] = 24
 
 
-def card(movie: dict) -> dict:
-    count = movie["ratingCount"]
-    rating = round(movie["ratingSum"] / count, 1) if count else None
-    return {"id": str(movie["_id"]), **{key: movie[key] for key in CARD}, "rating": rating}
+def card(movie: Movie) -> dict:
+    return {
+        "id": str(movie.id), "slug": movie.slug, "title": movie.title, "year": movie.year, "runtime": movie.runtime,
+        "certificate": movie.certificate, "language": movie.language, "genres": movie.genres, "overview": movie.overview,
+        "art": {"scene": movie.scene, "colors": movie.colors},
+        "rating": round(movie.rating_sum / movie.rating_count, 1) if movie.rating_count else None,
+        "ratingCount": movie.rating_count,
+    }
 
 
-async def find_movie(slug: str) -> dict:
-    movie = await db.movies.find_one({"slug": slug})
+async def find_movie(db: AsyncSession, slug: str, lock: bool = False) -> Movie:
+    query = select(Movie).where(Movie.slug == slug)
+    movie = await db.scalar(query.with_for_update() if lock else query)
     if not movie:
         raise ApiError(404, "We could not find that film")
     return movie
 
 
 @router.get("")
-async def search(filters: Annotated[Filters, Query()]):
-    match: dict = {"genres": filters.genre} if filters.genre else {}
+async def search(filters: Annotated[Filters, Query()], db: Db):
+    found = select(Movie)
+    if filters.genre:
+        found = found.where(Movie.genres.contains([filters.genre]))
     # Every word has to match somewhere, so "meera thriller" narrows the search.
-    if words := filters.q.split():
-        match["$and"] = [
-            {"$or": [{field: {"$regex": re.escape(word), "$options": "i"}} for field in ("title", "genres", "director", "cast", "language")]}
-            for word in words
-        ]
-    total = await db.movies.count_documents(match)
-    found = await db.movies.aggregate([
-        {"$match": match},
-        {"$addFields": {"average": AVERAGE}},
-        {"$sort": SORTS[filters.sort]},
-        {"$skip": (filters.page - 1) * filters.limit},
-        {"$limit": filters.limit},
-    ])
+    for word in filters.q.split():
+        found = found.where(or_(*(column.icontains(word, autoescape=True) for column in SEARCHED)))
+    total = await db.scalar(select(func.count()).select_from(found.subquery()))
+    page = found.order_by(*SORTS[filters.sort], Movie.id).offset((filters.page - 1) * filters.limit).limit(filters.limit)
     return {
-        "movies": [card(m) async for m in found],
+        "movies": [card(m) for m in await db.scalars(page)],
         "total": total, "page": filters.page, "pages": -(-total // filters.limit),
     }
 
 
 @router.get("/genres")
-async def genres():
-    return {"genres": sorted(await db.movies.distinct("genres"))}
+async def genres(db: Db):
+    names = select(func.unnest(Movie.genres).label("name")).distinct().subquery()
+    return {"genres": list(await db.scalars(select(names.c.name).order_by(names.c.name)))}
 
 
 @router.get("/{slug}")
-async def details(slug: str, user: Visitor):
-    movie = await find_movie(slug)
-    others = await db.movies.find({"_id": {"$ne": movie["_id"]}, "genres": {"$in": movie["genres"]}}).to_list()
-    others.sort(key=lambda m: (similarity(movie, m), m["popularity"]), reverse=True)
-    rating = progress = None
-    if user:
-        mine = {"user": user["_id"], "movie": movie["_id"]}
-        rating = await db.ratings.find_one(mine)
-        progress = await db.progress.find_one(mine)
+async def details(slug: str, user: Visitor, db: Db):
+    movie = await find_movie(db, slug)
+    others = list(await db.scalars(select(Movie).where(Movie.id != movie.id, Movie.genres.overlap(movie.genres))))
+    others.sort(key=lambda m: (similarity(movie, m), m.popularity), reverse=True)
+    rating = await db.get(Rating, (user.id, movie.id)) if user else None
+    progress = await db.get(Progress, (user.id, movie.id)) if user else None
     return {
-        "movie": {**card(movie), "director": movie["director"], "cast": movie["cast"]},
+        "movie": {**card(movie), "director": movie.director, "cast": movie.actors},
         "similar": [card(m) for m in others[:6]],
-        "myRating": rating and rating["value"],
-        "progress": progress and {"seconds": progress["seconds"], "duration": progress["duration"]},
+        "myRating": rating and rating.value,
+        "progress": progress and {"seconds": progress.seconds, "duration": progress.duration},
     }

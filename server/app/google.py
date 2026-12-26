@@ -6,13 +6,14 @@ from google.auth.exceptions import GoogleAuthError
 from google.auth.transport import requests
 from google.oauth2 import id_token
 from pydantic import BaseModel, Field
-from pymongo import ReturnDocument
+from sqlalchemy import select
 
 from .auth import start_session
 from .config import config
-from .db import db
+from .db import Db
 from .errors import ApiError
-from .users import new_user, public_user
+from .models import User
+from .users import public_user
 
 router = APIRouter(prefix="/auth", tags=["accounts"])
 
@@ -31,7 +32,7 @@ def verify(token: str) -> dict:
 
 
 @router.post("/firebase")
-async def firebase(body: FirebaseBody, response: Response):
+async def firebase(body: FirebaseBody, response: Response, db: Db):
     if not config.firebase:
         raise ApiError(404, "Google sign-in is not set up on this server")
     try:
@@ -42,18 +43,18 @@ async def firebase(body: FirebaseBody, response: Response):
         raise ApiError(401, "That Google email is not verified")
     uid, email = claims["sub"], claims["email"].lower()
 
-    user = await db.users.find_one({"firebaseUid": uid})
+    user = await db.scalar(select(User).where(User.firebase_uid == uid))
     if not user:
         # Password sign-ups never prove they own the email. When Google does prove
         # it, the old password and sessions stop working, so nobody can register
         # someone else's address first and keep access to the account.
-        user = await db.users.find_one_and_update(
-            {"email": email},
-            {"$set": {"firebaseUid": uid}, "$unset": {"passwordHash": ""}, "$inc": {"tokenVersion": 1}},
-            return_document=ReturnDocument.AFTER,
-        )
-    if not user:
-        user = new_user(claims.get("name") or email.split("@")[0], email, firebaseUid=uid)
-        await db.users.insert_one(user)
+        user = await db.scalar(select(User).where(User.email == email).with_for_update())
+        if user:
+            user.firebase_uid, user.password_hash = uid, None
+            user.token_version += 1
+        else:
+            user = User(name=claims.get("name") or email.split("@")[0], email=email, firebase_uid=uid)
+            db.add(user)
+        await db.commit()
     start_session(response, user)
-    return {"user": public_user(user)}
+    return {"user": await public_user(db, user)}

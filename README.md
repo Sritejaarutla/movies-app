@@ -14,14 +14,16 @@ A film streaming site: search the catalogue, watch, pick up where you left off, 
 ## Built with
 
 - **Frontend:** React 19, Redux Toolkit (RTK Query), Vite.
-- **Backend:** Python, FastAPI, Pydantic, MongoDB (PyMongo's async driver). Firebase Authentication.
+- **Backend:** Python, FastAPI, Pydantic, PostgreSQL with SQLAlchemy 2 and Alembic migrations. Firebase Authentication.
 - **Tests:** pytest and Vitest.
 
 ## How the interesting parts work
 
+**The database** (`server/app/models.py`). Ratings, watchlists and progress each have a table whose key is "this person, this film", so duplicates cannot exist. Genres and actors are PostgreSQL arrays, with an index that keeps "films in this genre" fast. Table changes are Alembic migrations that run when the server starts.
+
 **Recommendations** (`server/app/recommend.py`). Every rating, watchlist entry and watched film adds weight to a taste profile over genres, directors and cast. Low ratings subtract. Unseen films are ranked against that profile, and the closest film you liked becomes the reason shown.
 
-**Ratings** keep a running sum and count on each film. Changing a rating reads the old value and writes the new one in a single atomic step, so the average cannot drift.
+**Ratings** keep a running sum and count on each film. Changing a rating locks the film for a moment, so people rating at the same time take turns and the average cannot drift.
 
 **Google sign-in.** The browser gets an ID token from Firebase and the server checks its signature. If a password account already uses that email, Google's proof of ownership wins: the old password and sessions stop working. That blocks someone from registering your address first and keeping access.
 
@@ -36,14 +38,14 @@ npm install
 npm run demo
 ```
 
-Open http://localhost:4000 and press **Use the demo account**. The first run takes a few minutes: it installs the Python packages and downloads MongoDB. Data is gone when you stop it.
+Open http://localhost:4000 and press **Use the demo account**. The first run takes a few minutes: it installs the Python packages. Data is gone when you stop it.
 
 FastAPI's interactive API page is at http://localhost:4000/api/docs.
 
-To keep data, use Docker (`docker compose up --build`), or your own MongoDB:
+To keep data, use Docker (`docker compose up --build`), or your own PostgreSQL (create an empty database called `movies_app` first):
 
 ```bash
-cp .env.example .env     # set MONGODB_URI
+cp .env.example .env     # set DATABASE_URL
 npm run seed
 npm run dev              # http://localhost:5173, reloads as you edit
 ```
@@ -58,7 +60,9 @@ In the [Firebase console](https://console.firebase.google.com), create a project
 npm test
 ```
 
-The API tests run against a real MongoDB started just for them. GitHub Actions runs them on every push.
+The API tests run against a real PostgreSQL started just for them. GitHub Actions runs them on Windows and Linux on every push.
+
+After changing `server/app/models.py`, write a migration with `npm run migration -- "what changed"` (needs `DATABASE_URL`).
 
 ## Put it online
 
@@ -66,7 +70,7 @@ The `Dockerfile` builds one container that serves both the API and the site, so 
 
 | Variable | Value |
 | --- | --- |
-| `MONGODB_URI` | A MongoDB Atlas (or other) connection string |
+| `DATABASE_URL` | A PostgreSQL address, from Neon, Supabase, Amazon RDS or your host |
 | `JWT_SECRET` | `python -c "import secrets; print(secrets.token_hex(32))"`. The server will not start without it |
 | `TRUST_PROXY` | `1` behind the host's load balancer |
 | `FIREBASE_*` | Optional, for Google sign-in. Add your domain under Authentication > Settings |
@@ -75,6 +79,6 @@ Leave `DEMO_MODE` unset: it creates accounts with public passwords. Run `python 
 
 ## Good to know
 
-The films are invented and the posters are drawn in code. The videos in `server/media` are short sample reels made by `tools/make-sample-reels.sh`. To stream real films, put `.mp4` files you have the rights to in that folder and set each film's `video` field.
+The films are invented and the posters are drawn in code. The videos in `server/media` are short sample reels made by `tools/make-sample-reels.sh`. To stream real films, put `.mp4` files you have the rights to in that folder and set each film's `video` column.
 
 ![Movies App film page](docs/film.png)

@@ -58,9 +58,9 @@ def film(i: int, row: str) -> dict:
     return {
         "slug": re.sub(r"[^a-z0-9]+", "-", title.lower().replace("'", "")),
         "title": title, "year": int(year), "runtime": int(runtime), "certificate": certificate,
-        "genres": split(genres), "language": language, "director": director, "cast": split(cast), "overview": overview,
-        "art": {"scene": scene, "colors": split(colors)}, "popularity": int(popularity),
-        "ratingCount": ratings, "ratingSum": round(ratings * (3 + (i * 7) % 18 / 10)),
+        "genres": split(genres), "language": language, "director": director, "actors": split(cast), "overview": overview,
+        "scene": scene, "colors": split(colors), "popularity": int(popularity),
+        "rating_count": ratings, "rating_sum": round(ratings * (3 + (i * 7) % 18 / 10)),
         "video": f"{scene}.mp4",
     }
 

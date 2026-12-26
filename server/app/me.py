@@ -1,14 +1,16 @@
-from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter
 from pydantic import BaseModel, Field, model_validator
-from pymongo import ReturnDocument
+from sqlalchemy import delete, select
+from sqlalchemy.dialects.postgresql import insert
 
 from .auth import Member
-from .db import db
+from .db import Db, now
+from .models import Movie, Progress, Rating, WatchlistItem
 from .movies import card, find_movie
 from .recommend import build_signals, recommend
+from .users import watchlist_ids
 
 router = APIRouter(prefix="/me", tags=["my films"])
 FINISHED = 0.95
@@ -30,56 +32,62 @@ class ProgressBody(BaseModel):
 
 
 @router.get("/home")
-async def home(user: Member):
-    mine = {"user": user["_id"]}
-    movies = await db.movies.find().to_list()
-    ratings = await db.ratings.find(mine).to_list()
-    progress = await db.progress.find(mine).sort("updatedAt", -1).to_list()
-    by_id = {m["_id"]: m for m in movies}
-    watching = [p for p in progress if p["seconds"] < p["duration"] * FINISHED and p["movie"] in by_id]
-    signals = build_signals(ratings, user["watchlist"], progress)
+async def home(user: Member, db: Db):
+    movies = list(await db.scalars(select(Movie)))
+    ratings = await db.scalars(select(Rating).where(Rating.user_id == user.id))
+    progress = list(await db.scalars(select(Progress).where(Progress.user_id == user.id).order_by(Progress.updated_at.desc())))
+    by_id = {movie.id: movie for movie in movies}
+    watching = [p for p in progress if p.seconds < p.duration * FINISHED]
+    signals = build_signals(ratings, await watchlist_ids(db, user), progress)
     return {
-        "continueWatching": [{**card(by_id[p["movie"]]), "progress": p["seconds"] / p["duration"]} for p in watching[:12]],
+        "continueWatching": [{**card(by_id[p.movie_id]), "progress": p.seconds / p.duration} for p in watching[:12]],
         "recommended": [{**card(movie), "because": because} for movie, because in recommend(movies, signals)],
     }
 
 
 @router.get("/watchlist")
-async def watchlist(user: Member):
-    found = {m["_id"]: m async for m in db.movies.find({"_id": {"$in": user["watchlist"]}})}
-    return {"movies": [card(found[i]) for i in reversed(user["watchlist"]) if i in found]}
+async def watchlist(user: Member, db: Db):
+    saved = (
+        select(Movie).join(WatchlistItem, WatchlistItem.movie_id == Movie.id)
+        .where(WatchlistItem.user_id == user.id).order_by(WatchlistItem.created_at.desc())
+    )
+    return {"movies": [card(movie) for movie in await db.scalars(saved)]}
 
 
 @router.put("/watchlist/{slug}", status_code=204)
-async def save(slug: str, user: Member):
-    movie = await find_movie(slug)
-    await db.users.update_one({"_id": user["_id"]}, {"$addToSet": {"watchlist": movie["_id"]}})
+async def save(slug: str, user: Member, db: Db):
+    movie = await find_movie(db, slug)
+    await db.execute(insert(WatchlistItem).values(user_id=user.id, movie_id=movie.id).on_conflict_do_nothing())
+    await db.commit()
 
 
 @router.delete("/watchlist/{slug}", status_code=204)
-async def unsave(slug: str, user: Member):
-    movie = await find_movie(slug)
-    await db.users.update_one({"_id": user["_id"]}, {"$pull": {"watchlist": movie["_id"]}})
+async def unsave(slug: str, user: Member, db: Db):
+    movie = await find_movie(db, slug)
+    await db.execute(delete(WatchlistItem).where(WatchlistItem.user_id == user.id, WatchlistItem.movie_id == movie.id))
+    await db.commit()
 
 
 @router.put("/ratings/{slug}", status_code=204)
-async def rate(slug: str, body: RatingBody, user: Member):
-    movie = await find_movie(slug)
-    # The old rating comes back atomically, so the running total stays right
-    # even when the same person rates twice at once.
-    old = await db.ratings.find_one_and_update(
-        {"user": user["_id"], "movie": movie["_id"]},
-        {"$set": {"value": body.value, "updatedAt": datetime.now(UTC)}},
-        upsert=True, return_document=ReturnDocument.BEFORE,
-    )
-    change = {"ratingSum": body.value - (old["value"] if old else 0), "ratingCount": 0 if old else 1}
-    await db.movies.update_one({"_id": movie["_id"]}, {"$inc": change})
+async def rate(slug: str, body: RatingBody, user: Member, db: Db):
+    # Locking the film makes ratings that arrive together take turns, so its
+    # running total always equals the ratings in the table.
+    movie = await find_movie(db, slug, lock=True)
+    rating = await db.get(Rating, (user.id, movie.id))
+    if rating:
+        movie.rating_sum += body.value - rating.value
+        rating.value = body.value
+    else:
+        movie.rating_sum += body.value
+        movie.rating_count += 1
+        db.add(Rating(user_id=user.id, movie_id=movie.id, value=body.value))
+    await db.commit()
 
 
 @router.put("/progress/{slug}", status_code=204)
-async def save_progress(slug: str, body: ProgressBody, user: Member):
-    movie = await find_movie(slug)
-    await db.progress.update_one(
-        {"user": user["_id"], "movie": movie["_id"]},
-        {"$set": {**body.model_dump(), "updatedAt": datetime.now(UTC)}}, upsert=True,
-    )
+async def save_progress(slug: str, body: ProgressBody, user: Member, db: Db):
+    movie = await find_movie(db, slug)
+    latest = {**body.model_dump(), "updated_at": now()}
+    row = insert(Progress).values(user_id=user.id, movie_id=movie.id, **latest)
+    await db.execute(row.on_conflict_do_update(index_elements=["user_id", "movie_id"], set_=latest))
+    await db.commit()
